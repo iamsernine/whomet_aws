@@ -35,9 +35,12 @@ yarn-error.log*
 !.env.example
 
 # amplify
+/.amplify/
 .amplify
 amplify_outputs.json
 amplifyconfiguration.json
+.secrets/
+/amplify.local.json
 
 # vercel
 .vercel

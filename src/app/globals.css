@@ -21,14 +21,3 @@ body {
   outline: 2px solid #000000;
   outline-offset: 2px;
 }
-
-[data-amplify-authenticator] {
-  --amplify-colors-background-primary: #ffffff;
-  --amplify-colors-background-secondary: #ffffff;
-  --amplify-colors-font-primary: #000000;
-  --amplify-colors-brand-primary-80: #000000;
-  --amplify-colors-brand-primary-90: #000000;
-  --amplify-colors-brand-primary-100: #000000;
-  --amplify-components-button-primary-background-color: #000000;
-  --amplify-components-button-primary-color: #ffffff;
-}

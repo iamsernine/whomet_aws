@@ -1,13 +1,12 @@
 'use client';
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { generateClient } from 'aws-amplify/data';
-import type { Schema } from '../../amplify/data/resource';
 import { APP_DISCLOSURE } from '@/lib/copy';
+import { getBrowserBackend } from '@/lib/backend-browser';
+import { deleteContact as removeContact, listChat, listContacts, listMemories, updateContact } from '@/lib/data';
 import { ocrImage } from '@/lib/ocr';
+import type { ContactRecord } from '@/lib/records';
 import { parseJsonField } from '@/lib/sanitize';
-
-const client = generateClient<Schema>();
 
 type ChatItem = {
   id: string;
@@ -16,7 +15,7 @@ type ChatItem = {
   artifacts?: unknown;
 };
 
-type ContactItem = Schema['Contact']['type'];
+type ContactItem = ContactRecord;
 
 export default function ChatApp({ email, onSignOut }: { email: string; onSignOut?: () => void }) {
   const [messages, setMessages] = useState<ChatItem[]>([]);
@@ -33,13 +32,10 @@ export default function ChatApp({ email, onSignOut }: { email: string; onSignOut
   const bottomRef = useRef<HTMLDivElement>(null);
 
   async function refresh() {
-    const [{ data: chat }, { data: people }] = await Promise.all([
-      client.models.ChatMessage.list({ limit: 50 }),
-      client.models.Contact.list({ limit: 50 }),
-    ]);
-    const sorted = [...(chat ?? [])].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-    setMessages(sorted.map((item) => ({ id: item.id, role: item.role ?? 'assistant', content: item.content, artifacts: item.artifacts })));
-    setContacts(people ?? []);
+    const client = getBrowserBackend();
+    const [chat, people] = await Promise.all([listChat(client, 50), listContacts(client, 50)]);
+    setMessages(chat.map((item) => ({ id: item.id, role: item.role ?? 'assistant', content: item.content, artifacts: item.artifacts })));
+    setContacts(people);
   }
 
   useEffect(() => {
@@ -136,23 +132,28 @@ export default function ChatApp({ email, onSignOut }: { email: string; onSignOut
   }
 
   async function saveContact(contact: ContactItem) {
-    await client.models.Contact.update({
-      id: contact.id,
+    await updateContact(getBrowserBackend(), contact.id, {
       name: contact.name,
       organization: contact.organization,
       jobTitle: contact.jobTitle,
       summary: contact.summary,
       linkedinUrl: contact.linkedinUrl,
+      skills: contact.skills,
+      tags: contact.tags,
+      relationshipLabel: contact.relationshipLabel,
+      status: contact.status,
+      normalizedKey: contact.normalizedKey,
     });
     await refresh();
   }
 
   async function deleteContact(id: string) {
-    const memories = await client.models.Memory.list({ filter: { contactId: { eq: id } }, limit: 50 });
-    for (const memory of memories.data ?? []) {
-      await client.models.Memory.delete({ id: memory.id });
+    const client = getBrowserBackend();
+    const memories = await listMemories(client, 200);
+    for (const memory of memories.filter((item) => item.contactId === id)) {
+      await client.from('memories').delete().eq('id', memory.id);
     }
-    await client.models.Contact.delete({ id });
+    await removeContact(client, id);
     await refresh();
   }
 

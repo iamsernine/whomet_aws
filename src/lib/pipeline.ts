@@ -5,9 +5,22 @@ import { MAX_CANDIDATES, MAX_MESSAGE_CHARS, MAX_OCR_CHARS } from './limits';
 import { extractMemory, openaiConfigured, recommendContacts, routeIntent, type UsageRecord } from './openai';
 import { rankContacts, type RankableContact } from './ranking';
 import { clip, parseJsonField } from './sanitize';
-import { getCookieDataClient } from '@/utils/amplify-server-utils';
-
-type SourceType = 'typed' | 'voice' | 'scan' | 'linkedin_url' | 'linkedin_paste' | 'manual';
+import { getUserDataClient } from '@/lib/backend-server';
+import {
+  clearPending,
+  createChat,
+  createContact,
+  createMemory,
+  createPending,
+  createUsage,
+  deleteContact,
+  deleteMemory,
+  listContacts,
+  listMemories,
+  listPending,
+  updateContact,
+} from '@/lib/data';
+import type { ContactRecord, MemoryRecord, PendingRecord, SourceType } from '@/lib/records';
 
 export type ChatRequestBody = {
   message?: string;
@@ -16,87 +29,26 @@ export type ChatRequestBody = {
   confirm?: boolean;
 };
 
-type ContactRecord = {
-  id: string;
-  name?: string | null;
-  organization?: string | null;
-  jobTitle?: string | null;
-  skills?: Array<string | null> | null;
-  tags?: Array<string | null> | null;
-  summary?: string | null;
-  relationshipLabel?: string | null;
-  linkedinUrl?: string | null;
-  status?: 'named' | 'draft' | null;
-  normalizedKey?: string | null;
-  updatedAt?: string | null;
-};
-
-type MemoryRecord = {
-  id: string;
-  contactId?: string | null;
-  originalNote?: string | null;
-  sourceType?: string | null;
-  conversationSummary?: string | null;
-  potentialHelp?: string | null;
-  evidenceType?: 'explicit_offer' | 'demonstrated_help' | 'inferred_possibility' | 'unknown' | null;
-  locationEvent?: string | null;
-};
-
-type PendingRecord = {
-  id: string;
-  kind?: string | null;
-  payload?: unknown;
-  prompt?: string | null;
-};
-
 function cleanList(values: Array<string | null> | null | undefined): string[] {
   return (values ?? []).filter((item): item is string => Boolean(item));
 }
 
-async function saveUsage(client: ReturnType<typeof getCookieDataClient>, usage: UsageRecord | null) {
+async function saveUsage(client: Awaited<ReturnType<typeof getUserDataClient>>, usage: UsageRecord | null) {
   if (!usage) return;
-  await client.models.UsageLog.create({
-    model: usage.model,
-    purpose: usage.purpose,
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
-    latencyMs: usage.latencyMs,
-    estimatedCostUsd: usage.estimatedCostUsd,
-  });
+  await createUsage(client, usage);
 }
 
 async function persistAssistant(
-  client: ReturnType<typeof getCookieDataClient>,
+  client: Awaited<ReturnType<typeof getUserDataClient>>,
   content: string,
   artifacts?: unknown,
 ) {
-  await client.models.ChatMessage.create({
-    role: 'assistant',
-    content,
-    artifacts: artifacts ? JSON.stringify(artifacts) : undefined,
-  });
+  await createChat(client, { role: 'assistant', content, artifacts });
 }
 
-async function loadContacts(client: ReturnType<typeof getCookieDataClient>): Promise<ContactRecord[]> {
-  const { data } = await client.models.Contact.list({ limit: 100 });
-  return (data ?? []) as ContactRecord[];
-}
-
-async function loadMemories(client: ReturnType<typeof getCookieDataClient>): Promise<MemoryRecord[]> {
-  const { data } = await client.models.Memory.list({ limit: 200 });
-  return (data ?? []) as MemoryRecord[];
-}
-
-async function loadPending(client: ReturnType<typeof getCookieDataClient>): Promise<PendingRecord | null> {
-  const { data } = await client.models.PendingState.list({ limit: 5 });
-  return ((data ?? [])[0] as PendingRecord | undefined) ?? null;
-}
-
-async function clearPending(client: ReturnType<typeof getCookieDataClient>) {
-  const { data } = await client.models.PendingState.list({ limit: 20 });
-  for (const item of data ?? []) {
-    await client.models.PendingState.delete({ id: item.id });
-  }
+async function loadPending(client: Awaited<ReturnType<typeof getUserDataClient>>): Promise<PendingRecord | null> {
+  const data = await listPending(client, 5);
+  return data[0] ?? null;
 }
 
 function compactCandidates(contacts: ContactRecord[], memories: MemoryRecord[]): RankableContact[] {
@@ -135,18 +87,14 @@ function looksLikeNo(message: string): boolean {
 }
 
 export async function handleChat(body: ChatRequestBody) {
-  const client = getCookieDataClient();
+  const client = await getUserDataClient();
   const sourceType: SourceType = body.sourceType ?? 'typed';
   const rawMessage = clip(body.ocrText || body.message || '', sourceType === 'scan' ? MAX_OCR_CHARS : MAX_MESSAGE_CHARS);
   if (!rawMessage) {
     return { reply: 'Please type a note, paste a LinkedIn URL, or scan a card.', artifacts: null };
   }
 
-  await client.models.ChatMessage.create({
-    role: 'user',
-    content: rawMessage,
-    sourceType,
-  });
+  await createChat(client, { role: 'user', content: rawMessage, sourceType });
 
   const pending = await loadPending(client);
   const pendingPayload = parseJsonField<Record<string, unknown>>(pending?.payload, {});
@@ -154,11 +102,11 @@ export async function handleChat(body: ChatRequestBody) {
   if (pending?.kind === 'confirm_delete') {
     if (looksLikeYes(rawMessage) || body.confirm) {
       const contactId = String(pendingPayload.contactId ?? '');
-      const memories = await loadMemories(client);
+      const memories = await listMemories(client);
       for (const memory of memories.filter((item) => item.contactId === contactId)) {
-        await client.models.Memory.delete({ id: memory.id });
+        await deleteMemory(client, memory.id);
       }
-      if (contactId) await client.models.Contact.delete({ id: contactId });
+      if (contactId) await deleteContact(client, contactId);
       await clearPending(client);
       const reply = 'Deleted.';
       await persistAssistant(client, reply);
@@ -177,15 +125,14 @@ export async function handleChat(body: ChatRequestBody) {
       const existingId = String(pendingPayload.existingId ?? '');
       const extraction = parseJsonField<Record<string, unknown>>(pendingPayload.extraction, {});
       if (existingId) {
-        await client.models.Contact.update({
-          id: existingId,
+        await updateContact(client, existingId, {
           name: (pendingPayload.name as string | null) ?? undefined,
           organization: (pendingPayload.organization as string | null) ?? undefined,
           jobTitle: (extraction.jobTitle as string | null) ?? undefined,
           skills: (extraction.skills as string[]) ?? undefined,
           summary: (extraction.summary as string | null) ?? undefined,
         });
-        await client.models.Memory.create({
+        await createMemory(client, {
           contactId: existingId,
           originalNote: String(pendingPayload.originalNote ?? rawMessage),
           sourceType: (pendingPayload.sourceType as SourceType) ?? 'typed',
@@ -210,7 +157,8 @@ export async function handleChat(body: ChatRequestBody) {
 
   const linkedinUrl = extractLinkedInUrl(rawMessage);
   if (linkedinUrl && !isLinkedInProfileUrl(linkedinUrl)) {
-    const reply = 'That LinkedIn URL is not a valid profile link. Paste a URL like https://www.linkedin.com/in/example and, if you want enrichment, paste the profile text too.';
+    const reply =
+      'That LinkedIn URL is not a valid profile link. Paste a URL like https://www.linkedin.com/in/example and, if you want enrichment, paste the profile text too.';
     await persistAssistant(client, reply);
     return { reply, artifacts: null };
   }
@@ -233,18 +181,20 @@ export async function handleChat(body: ChatRequestBody) {
     }
 
     if (routed.result.intent === 'delete') {
-      const contacts = await loadContacts(client);
+      const contacts = await listContacts(client);
       const hint = (routed.result.name || routed.result.targetHint || rawMessage).toLowerCase();
-      const match = contacts.find((contact) => (contact.name ?? '').toLowerCase().includes(hint) || hint.includes((contact.name ?? '').toLowerCase()));
+      const match = contacts.find(
+        (contact) => (contact.name ?? '').toLowerCase().includes(hint) || hint.includes((contact.name ?? '').toLowerCase()),
+      );
       if (!match) {
         const reply = 'I could not find that contact to delete.';
         await persistAssistant(client, reply);
         return { reply, artifacts: null };
       }
       await clearPending(client);
-      await client.models.PendingState.create({
+      await createPending(client, {
         kind: 'confirm_delete',
-        payload: JSON.stringify({ contactId: match.id, name: match.name }),
+        payload: { contactId: match.id, name: match.name },
         prompt: `Delete ${match.name ?? 'this contact'}? Reply yes to confirm.`,
       });
       const reply = `Delete ${match.name ?? 'this draft memory'}? Reply yes to confirm.`;
@@ -253,8 +203,8 @@ export async function handleChat(body: ChatRequestBody) {
     }
 
     if (routed.result.intent === 'search') {
-      const contacts = await loadContacts(client);
-      const memories = await loadMemories(client);
+      const contacts = await listContacts(client);
+      const memories = await listMemories(client);
       const query = (routed.result.query || rawMessage).toLowerCase();
       const hits = contacts.filter((contact) => {
         const blob = [contact.name, contact.organization, contact.jobTitle, contact.summary, ...cleanList(contact.skills)]
@@ -275,8 +225,8 @@ export async function handleChat(body: ChatRequestBody) {
     }
 
     if (routed.result.intent === 'recommend' || /\bwho (could|can|might) help\b/i.test(rawMessage)) {
-      const contacts = await loadContacts(client);
-      const memories = await loadMemories(client);
+      const contacts = await listContacts(client);
+      const memories = await listMemories(client);
       const ranked = rankContacts(rawMessage, compactCandidates(contacts, memories), 5);
       const recommended = await recommendContacts({
         query: rawMessage,
@@ -341,17 +291,17 @@ export async function handleChat(body: ChatRequestBody) {
     const nameUnknown = extraction.nameUnknown || looksLikeUnknownName(rawMessage) || (pending?.kind === 'missing_name' && looksLikeUnknownName(rawMessage));
     const name = nameUnknown ? null : nameFromFollowUp;
     const organization = extraction.organization;
-    const contacts = await loadContacts(client);
+    const contacts = await listContacts(client);
 
     if (!name && !nameUnknown && (extraction.intent === 'create' || sourceType === 'typed' || sourceType === 'voice' || sourceType === 'scan')) {
       await clearPending(client);
-      await client.models.PendingState.create({
+      await createPending(client, {
         kind: 'missing_name',
-        payload: JSON.stringify({
+        payload: {
           originalNote: pending?.kind === 'missing_name' ? pendingPayload.originalNote : rawMessage,
           extraction,
           sourceType,
-        }),
+        },
         prompt: 'Did you get their name?',
       });
       const reply = 'Did you get their name?';
@@ -375,18 +325,14 @@ export async function handleChat(body: ChatRequestBody) {
 
     if (duplicate && extraction.intent !== 'update' && extraction.intent !== 'enrich') {
       await clearPending(client);
-      await client.models.PendingState.create({
+      await createPending(client, {
         kind: 'confirm_merge',
-        payload: JSON.stringify({ fromDraft: true, existingId: duplicate.id, extraction, originalNote: rawMessage, sourceType, name, organization }),
+        payload: { fromDraft: true, existingId: duplicate.id, extraction, originalNote: rawMessage, sourceType, name, organization },
         prompt: `${duplicate.name} at ${duplicate.organization ?? 'an unknown organization'} may already exist. Merge?`,
       });
       const reply = `${duplicate.name ?? 'That person'} may already be saved. Merge this note into the existing contact? Reply yes to confirm.`;
       await persistAssistant(client, reply, { pending: 'confirm_merge', contactId: duplicate.id });
       return { reply, artifacts: { pending: 'confirm_merge', contact: duplicate } };
-    }
-
-    if (pending?.kind === 'confirm_merge' && looksLikeYes(rawMessage)) {
-      // handled above
     }
 
     const contactInput = {
@@ -408,15 +354,14 @@ export async function handleChat(body: ChatRequestBody) {
     }
 
     if (contactId && (extraction.intent === 'update' || extraction.intent === 'enrich' || duplicate)) {
-      await client.models.Contact.update({ id: contactId, ...contactInput });
+      await updateContact(client, contactId, contactInput);
     } else {
-      const created = await client.models.Contact.create(contactInput);
-      contactId = created.data?.id;
+      contactId = await createContact(client, contactInput);
     }
 
     const evidenceType = extraction.evidence[0]?.type ?? 'unknown';
     if (contactId) {
-      await client.models.Memory.create({
+      await createMemory(client, {
         contactId,
         originalNote: pending?.kind === 'missing_name' ? String(pendingPayload.originalNote ?? rawMessage) : rawMessage,
         sourceType: pending?.kind === 'linkedin_paste' ? 'linkedin_paste' : sourceType,
@@ -433,9 +378,9 @@ export async function handleChat(body: ChatRequestBody) {
 
     if ((sourceType === 'linkedin_url' || linkedinUrl) && sourceType !== 'linkedin_paste' && extraction.intent !== 'enrich') {
       await clearPending(client);
-      await client.models.PendingState.create({
+      await createPending(client, {
         kind: 'linkedin_paste',
-        payload: JSON.stringify({ contactId, linkedinUrl: normalizedLinkedIn }),
+        payload: { contactId, linkedinUrl: normalizedLinkedIn },
         prompt: 'Paste profile details if you want me to enrich this contact. A URL alone is not profile content.',
       });
       const reply = 'Saved. A LinkedIn URL is stored, but I did not fetch the profile. Paste the profile text if you want enrichment.';

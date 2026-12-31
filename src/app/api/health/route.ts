@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { amplifyConfigured } from '@/lib/amplify-outputs';
+import { amplifyConfigured } from '@/lib/amplify';
 import { openaiConfigured } from '@/lib/openai';
 
 export async function GET() {

@@ -1,43 +1,22 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { amplifyConfigured } from '@/lib/amplify-outputs';
-import { requireUser } from '@/lib/auth-server';
-import { getCookieDataClient } from '@/utils/amplify-server-utils';
+import { NextResponse } from 'next/server';
+import { amplifyConfigured } from '@/lib/amplify';
+import { getUserDataClient, requireUser } from '@/lib/backend-server';
+import { deleteAllRows } from '@/lib/data';
 
-type Listed = {
-  data?: Array<{ id: string }> | null;
-  nextToken?: string | null;
-};
-
-type Listable = {
-  list: (args: { limit: number; nextToken?: string | null }) => Promise<Listed>;
-  delete: (args: { id: string }) => Promise<unknown>;
-};
-
-async function deleteAll(model: Listable) {
-  let nextToken: string | null | undefined;
-  do {
-    const page = await model.list({ limit: 100, nextToken });
-    for (const item of page.data ?? []) {
-      await model.delete({ id: item.id });
-    }
-    nextToken = page.nextToken;
-  } while (nextToken);
-}
-
-export async function DELETE(request: NextRequest) {
+export async function DELETE() {
   if (!amplifyConfigured()) {
     return NextResponse.json({ error: 'Amplify backend is not configured.' }, { status: 503 });
   }
-  const user = await requireUser(request);
+  const user = await requireUser();
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const client = getCookieDataClient();
-  await deleteAll(client.models.Memory);
-  await deleteAll(client.models.Contact);
-  await deleteAll(client.models.ChatMessage);
-  await deleteAll(client.models.PendingState);
-  await deleteAll(client.models.UsageLog);
+  const client = await getUserDataClient();
+  await deleteAllRows(client, 'memories');
+  await deleteAllRows(client, 'contacts');
+  await deleteAllRows(client, 'chat_messages');
+  await deleteAllRows(client, 'pending_state');
+  await deleteAllRows(client, 'usage_logs');
   return NextResponse.json({ ok: true });
 }

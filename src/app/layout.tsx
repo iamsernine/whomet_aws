@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import { Geist } from 'next/font/google';
-import ConfigureAmplify from '@/components/ConfigureAmplify';
 import './globals.css';
 
 const geistSans = Geist({
@@ -16,10 +15,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${geistSans.variable} h-full antialiased`}>
-      <body className="min-h-full bg-white text-black">
-        <ConfigureAmplify />
-        {children}
-      </body>
+      <body className="min-h-full bg-white text-black">{children}</body>
     </html>
   );
 }

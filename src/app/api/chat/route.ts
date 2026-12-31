@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { amplifyConfigured } from '@/lib/amplify-outputs';
-import { requireUser } from '@/lib/auth-server';
+import { amplifyConfigured } from '@/lib/amplify';
+import { requireUser } from '@/lib/backend-server';
 import { MAX_MESSAGE_CHARS } from '@/lib/limits';
 import { handleChat, type ChatRequestBody } from '@/lib/pipeline';
 import { checkRateLimit } from '@/lib/rate-limit';
@@ -8,12 +8,12 @@ import { checkRateLimit } from '@/lib/rate-limit';
 export async function POST(request: NextRequest) {
   if (!amplifyConfigured()) {
     return NextResponse.json(
-      { error: 'Amplify backend is not configured. Run npx ampx sandbox --once.' },
+      { error: 'Amplify backend is not configured. Start the app with aws amplifygen3 local run.' },
       { status: 503 },
     );
   }
 
-  const user = await requireUser(request);
+  const user = await requireUser();
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
