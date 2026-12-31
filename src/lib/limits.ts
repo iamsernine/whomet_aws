@@ -1,0 +1,9 @@
+export const MAX_MESSAGE_CHARS = 4000;
+export const MAX_OCR_CHARS = 4000;
+export const MAX_CANDIDATES = 12;
+export const MAX_PAGE_SIZE = 50;
+export const RATE_LIMIT_WINDOW_MS = 60_000;
+export const RATE_LIMIT_MAX = 20;
+export const MAX_OUTPUT_TOKENS_ROUTER = 250;
+export const MAX_OUTPUT_TOKENS_MAIN = 700;
+export const MAX_IMAGE_BYTES = 4_000_000;
